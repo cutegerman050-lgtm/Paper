@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Paper Studio - 3D Flip</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <style>
+        :root { --bg: #1e272e; --paper: #fcfaf5; --accent: #3498db; --danger: #e74c3c; }
+        body, html { margin: 0; padding: 0; height: 100%; background: var(--bg); font-family: sans-serif; overflow: hidden; background-size: cover; background-position: center; transition: background 0.5s ease; }
+
+        #library-view {
+            height: 100vh; width: 100vw; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; perspective: 1200px; overflow: hidden;
+        }
+        #shelf-container { width: 100%; display: flex; justify-content: center; align-items: center; height: 400px; position: relative; touch-action: pan-x; }
+        #shelf { display: flex; align-items: center; position: absolute; transition: transform 0.6s cubic-bezier(0.23, 1, 0.32, 1); will-change: transform; }
+
+        .thumb-wrapper { position: relative; width: 180px; height: 260px; flex-shrink: 0; margin: 0 15px; transition: all 0.6s cubic-bezier(0.23, 1, 0.32, 1); transform-style: preserve-3d; cursor: pointer; }
+        .thumb-wrapper.active { transform: scale(1.25) translateZ(60px); z-index: 10; opacity: 1; }
+        .thumb-wrapper:not(.active) { transform: scale(0.85) rotateY(20deg); opacity: 0.4; filter: blur(1px); }
+
+        .thumb {
+            width: 100%; height: 100%; border-radius: 5px 15px 15px 5px;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; font-weight: bold; text-align: center; padding: 20px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+            border-left: 14px solid rgba(0,0,0,0.2);
+            box-sizing: border-box; font-size: 1.2rem;
+            background-size: cover; background-position: center;
+            text-shadow: 0 2px 10px rgba(0,0,0,0.8);
+        }
+        .edit-tag { position: absolute; top: -10px; right: -10px; background: white; border-radius: 50%; width: 35px; height: 35px; display: flex; align-items: center; justify-content: center; box-shadow: 0 5px 10px rgba(0,0,0,0.3); font-size: 16px; z-index: 20; color: #333; }
+
+        #book-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            display: none; align-items: center; justify-content: center;
+            background: rgba(0,0,0,0.4); z-index: 1000;
+            perspective: 2500px; backdrop-filter: blur(5px);
+        }
+        .book-wrapper {
+            width: 400px; height: 550px; position: relative;
+            transition: width 0.6s cubic-bezier(0.645, 0.045, 0.355, 1);
+            transform-style: preserve-3d;
+        }
+        .book-wrapper.open { width: 800px; }
+
+        .page {
+            width: 400px; height: 550px; background: var(--paper);
+            position: absolute; left: 0; transition: opacity 0.3s;
+            box-shadow: inset 3px 0 10px rgba(0,0,0,0.05);
+            overflow: hidden; z-index: 10;
+        }
+
+        .left-side { left: 0; border-radius: 15px 5px 5px 15px; z-index: 5; opacity: 0; pointer-events: none; }
+        .book-wrapper.open .left-side { opacity: 1; pointer-events: auto; }
+        .right-side { left: 400px; border-radius: 5px 15px 15px 5px; z-index: 5; opacity: 0; pointer-events: none; }
+        .book-wrapper.open .right-side { opacity: 1; pointer-events: auto; }
+
+        .cover-page, .back-cover-page {
+            z-index: 100; color: white; display: flex; flex-direction: column; align-items: center; justify-content: center;
+            pointer-events: auto; left: 0; background-size: cover; background-position: center;
+            text-shadow: 0 2px 10px rgba(0,0,0,0.8); transform-origin: left center;
+            transition: transform 0.8s cubic-bezier(0.645, 0.045, 0.355, 1); backface-visibility: hidden;
+            width: 400px; height: 550px; position: absolute;
+        }
+        .cover-page { border-left: 10px solid rgba(0,0,0,0.2); border-radius: 5px 15px 15px 5px; }
+        .back-cover-page { border-right: 10px solid rgba(0,0,0,0.2); border-radius: 15px 5px 5px 15px; }
+
+        .flipper {
+            position: absolute; top: 0; left: 400px; width: 400px; height: 550px;
+            transform-origin: left center; transform-style: preserve-3d;
+            z-index: 500; transition: transform 0.6s cubic-bezier(0.645, 0.045, 0.355, 1); pointer-events: none;
+        }
+        .flipper.flipping { transform: rotateY(-180deg); }
+        .flipper-front, .flipper-back {
+            position: absolute; width: 100%; height: 100%;
+            backface-visibility: hidden; background: var(--paper);
+            background-size: cover; border-radius: 5px 15px 15px 5px; box-shadow: 5px 0 15px rgba(0,0,0,0.2);
+        }
+        .flipper-back { transform: rotateY(180deg); border-radius: 15px 5px 5px 15px; }
+
+        .controls { position: fixed; bottom: 20px; display: flex; flex-wrap: wrap; gap: 8px; background: white; padding: 12px 18px; border-radius: 40px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); z-index: 2000; align-items: center; opacity: 0; pointer-events: none; transition: opacity 0.3s, transform 0.4s cubic-bezier(0.4, 0, 0.2, 1); }
+        .controls.visible { opacity: 1; pointer-events: auto; }
+        .controls.hidden { transform: translateY(120px); opacity: 0; pointer-events: none; }
+
+        .top-nav { position: fixed; top: 20px; left: 20px; display: flex; gap: 10px; z-index: 2001; }
+        .nav-btn { background: rgba(255,255,255,0.2); color: white; border: none; width: 45px; height: 45px; border-radius: 50%; cursor: pointer; font-size: 24px; display: flex; align-items: center; justify-content: center; transition: background 0.2s; backdrop-filter: blur(10px); }
+        .nav-btn:hover { background: rgba(255,255,255,0.4); }
+
+        .btn-ui { border: none; background: #f0f0f0; width: 38px; height: 38px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 16px; }
+        .btn-ui.active { background: #333; color: white; }
+        .divider { width: 1px; height: 25px; background: #ddd; margin: 0 5px; }
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-action: none; z-index: 5; }
+
+        .placed-image, .placed-text { position: absolute; cursor: move; user-select: none; z-index: 6; border: 1px dashed transparent; }
+        .placed-image:hover, .placed-text:hover { border-color: var(--accent); }
+        .placed-text { padding: 5px; background: transparent; outline: none; min-width: 50px; font-size: 18px; }
+
+        #modal, #bg-modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 5000; display: none; align-items: center; justify-content: center; }
+        .modal-content { background: white; padding: 25px; border-radius: 15px; display: flex; flex-direction: column; gap: 12px; width: 300px; }
+    </style>
+</head>
+<body>
+
+    <div id="modal">
+        <div class="modal-content">
+            <h3>Book Settings</h3>
+            <input type="text" id="bookName" placeholder="Project Name..." style="padding:10px;">
+            <div style="font-size: 12px; color: #666;">Cover Image:</div>
+            <input type="file" id="coverImageInput" accept="image/*" style="font-size: 12px;">
+            <div style="font-size: 12px; color: #666;">Or choose color:</div>
+            <input type="color" id="bookColor" value="#3498db" style="width:100%; height:30px; cursor:pointer;">
+            <button onclick="confirmBook()" style="padding:12px; background:#2ecc71; color:white; border:none; border-radius:5px; font-weight:bold;">Save Book</button>
+            <button id="delBtn" onclick="deleteBookAction()" style="padding:8px; background:#e74c3c; color:white; border:none; border-radius:5px; display:none;">Delete Book</button>
+            <button onclick="closeModal()" style="background:none; border:none; color:#777;">Cancel</button>
+        </div>
+    </div>
+
+    <div id="bg-modal">
+        <div class="modal-content">
+            <h3>Studio Background</h3>
+            <div style="font-size: 12px; color: #666;">Background Color:</div>
+            <input type="color" id="bgColorPicker" value="#1e272e" style="width:100%; height:30px; cursor:pointer;">
+            <div style="font-size: 12px; color: #666;">Background Image:</div>
+            <input type="file" id="bgImageInput" accept="image/*" style="font-size: 12px;">
+            <button onclick="applyBackground()" style="padding:12px; background:var(--accent); color:white; border:none; border-radius:5px; font-weight:bold;">Apply Changes</button>
+            <button onclick="resetBackground()" style="background:#eee; border:none; padding:8px; border-radius:5px;">Reset to Default</button>
+            <button onclick="document.getElementById('bg-modal').style.display='none'" style="background:none; border:none; color:#777;">Close</button>
+        </div>
+    </div>
+
+    <div id="library-view">
+        <h1 style="color:white; margin-bottom: 30px; font-weight: 300; letter-spacing: 2px;">PAPER STUDIO</h1>
+        <div id="shelf-container"><div id="shelf"></div></div>
+        <button onclick="showModal()" style="margin-top:50px; padding:15px 35px; border-radius:30px; border:none; background:var(--accent); color:white; font-weight:bold;">+ CREATE NEW BOOK</button>
+    </div>
+
+    <div id="book-overlay">
+        <div class="top-nav">
+            <button class="nav-btn" onclick="closeBookWithAnim()" title="Library">📑</button>
+            <button class="nav-btn" onclick="document.getElementById('bg-modal').style.display='flex'" title="Background Settings">🎨</button>
+            <button class="nav-btn" onclick="toggleToolbar()" title="Show/Hide Toolbar">🛠️</button>
+            <button class="nav-btn" onclick="exportMenu()" title="Export Options">📤</button>
+        </div>
+
+        <div class="book-wrapper" id="book-wrap">
+            <div class="page left-side" id="pg-left"></div>
+            <div class="page right-side" id="pg-right"></div>
+        </div>
+
+        <div class="controls" id="ui-controls">
+            <button class="btn-ui active" id="btn-pencil" onclick="setMode('pencil')">✏️</button>
+            <button class="btn-ui" id="btn-brush" onclick="setMode('brush')">🖌️</button>
+            <button class="btn-ui" id="btn-marker" onclick="setMode('marker')">🖍️</button>
+            <button class="btn-ui" id="btn-eraser" onclick="setMode('eraser')">🧽</button>
+            <button class="btn-ui" id="btn-text" onclick="setMode('text')">T</button>
+            <div class="divider"></div>
+            <button class="btn-ui" onclick="triggerImageUpload()">🖼️</button>
+            <input type="file" id="pageImageInput" hidden accept="image/*" onchange="handlePageImage(this)">
+            <div class="divider"></div>
+            <input type="range" min="1" max="50" value="2" oninput="brushSize = this.value" style="width:60px;">
+            <input type="color" onchange="inkColor = this.value" style="width:25px; height:25px; border:none;">
+            <div class="divider"></div>
+            <button class="btn-ui" onclick="undo()">↩️</button>
+            <button class="btn-ui" onclick="redo()">↪️</button>
+            <button class="btn-ui" onclick="addSpread()" style="background:#2ecc71; color:white;">+</button>
+            <button class="btn-ui" onclick="clearPage()" style="background:#aaa; color:white;">🗑️</button>
+        </div>
+    </div>
+
+    <script>
+        let inkColor = '#333', brushMode = 'pencil', brushSize = 2, books = [], activeBookIdx = null;
+        let currentSpreadIdx = -1, historyStack = [], redoStack = [], editIdx = null, focusedIdx = 0;
+        let isDrag = false, startX = 0, tempCoverData = null, tempBgData = null;
+
+        function saveToDisk() { localStorage.setItem('paperStudio_data', JSON.stringify(books)); }
+        function loadFromDisk() {
+            const saved = localStorage.getItem('paperStudio_data');
+            if (saved) { books = JSON.parse(saved); renderShelf(); }
+        }
+
+        // --- BACKGROUND LOGIC ---
+        function applyBackground() {
+            const color = document.getElementById('bgColorPicker').value;
+            document.body.style.backgroundColor = color;
+            if (tempBgData) document.body.style.backgroundImage = `url(${tempBgData})`;
+            else document.body.style.backgroundImage = 'none';
+
+            if(activeBookIdx !== null) {
+                books[activeBookIdx].customBg = tempBgData;
+                books[activeBookIdx].customBgColor = color;
+                saveToDisk();
+            }
+            document.getElementById('bg-modal').style.display = 'none';
+        }
+
+        function resetBackground() {
+            tempBgData = null;
+            document.body.style.backgroundColor = '#1e272e';
+            document.body.style.backgroundImage = 'none';
+            if(activeBookIdx !== null) {
+                delete books[activeBookIdx].customBg;
+                delete books[activeBookIdx].customBgColor;
+                saveToDisk();
+            }
+            document.getElementById('bg-modal').style.display = 'none';
+        }
+
+        document.getElementById('bgImageInput').onchange = (e) => {
+            const reader = new FileReader();
+            reader.onload = (event) => { tempBgData = event.target.result; };
+            reader.readAsDataURL(e.target.files[0]);
+        };
+
+        function renderShelf() {
+            const shelf = document.getElementById('shelf'); shelf.innerHTML = '';
+            books.forEach((b, i) => {
+                let wrap = document.createElement('div');
+                wrap.className = `thumb-wrapper ${i === focusedIdx ? 'active' : ''}`;
+                const bgStyle = b.coverImg ? `background-image:url(${b.coverImg});` : `background-color:${b.color};`;
+                wrap.innerHTML = `<div class="edit-tag" onclick="event.stopPropagation(); showModal(${i})">⚙️</div><div class="thumb" style="${bgStyle}" onclick="selectBook(${i})">${b.title}</div>`;
+                shelf.appendChild(wrap);
+            });
+            updateShelfPosition();
+        }
+
+        function selectBook(idx) { if (idx === focusedIdx) openBook(idx); else { focusedIdx = idx; renderShelf(); } }
+        function updateShelfPosition() { const shelf = document.getElementById('shelf'); const itemWidth = 210; const offset = -(focusedIdx * itemWidth) + (itemWidth / 2) - 105; shelf.style.transform = `translateX(${offset}px)`; }
+
+        document.getElementById('shelf-container').onwheel = (e) => {
+            if(e.deltaY > 0 && focusedIdx < books.length - 1) focusedIdx++;
+            if(e.deltaY < 0 && focusedIdx > 0) focusedIdx--;
+            renderShelf();
+        };
+
+        function showModal(idx = null) {
+            editIdx = idx;
+            document.getElementById('modal').style.display = 'flex';
+            document.getElementById('delBtn').style.display = idx !== null ? 'block' : 'none';
+            if(idx !== null) {
+                document.getElementById('bookName').value = books[idx].title;
+                document.getElementById('bookColor').value = books[idx].color;
+                tempCoverData = books[idx].coverImg;
+            } else {
+                document.getElementById('bookName').value = "";
+                document.getElementById('bookColor').value = "#3498db";
+                tempCoverData = null;
+            }
+        }
+
+        function closeModal() { document.getElementById('modal').style.display = 'none'; }
+
+        function confirmBook() {
+            const n = document.getElementById('bookName').value || "New Project";
+            const c = document.getElementById('bookColor').value;
+            if(editIdx !== null) {
+                books[editIdx].title = n; books[editIdx].color = c; books[editIdx].coverImg = tempCoverData;
+            } else {
+                books.push({title: n, color: c, coverImg: tempCoverData, pages: [{left: null, right: null}]});
+                focusedIdx = books.length - 1;
+            }
+            saveToDisk(); closeModal(); renderShelf();
+        }
+
+        function deleteBookAction() {
+            if(editIdx !== null) {
+                books.splice(editIdx, 1);
+                focusedIdx = Math.max(0, focusedIdx - 1);
+                saveToDisk(); closeModal(); renderShelf();
+            }
+        }
+
+        function openBook(idx) {
+            activeBookIdx = idx; currentSpreadIdx = -1;
+            const b = books[idx];
+
+            // Load custom background for this book
+            if(b.customBgColor) document.body.style.backgroundColor = b.customBgColor;
+            if(b.customBg) {
+                document.body.style.backgroundImage = `url(${b.customBg})`;
+                tempBgData = b.customBg;
+            } else {
+                document.body.style.backgroundImage = 'none';
+                tempBgData = null;
+            }
+
+            document.getElementById('library-view').style.display = 'none';
+            document.getElementById('book-overlay').style.display = 'flex';
+            finalizeLayout();
+        }
+
+        function finalizeLayout() {
+            const wrap = document.getElementById('book-wrap'), ui = document.getElementById('ui-controls'), b = books[activeBookIdx];
+            document.querySelectorAll('#cover-el, #back-el').forEach(e => e.remove());
+
+            if (currentSpreadIdx === -2) {
+                wrap.classList.remove('open'); ui.classList.remove('visible');
+                let bc = document.createElement('div'); bc.className = 'back-cover-page'; bc.id = 'back-el';
+                if (b.coverImg) bc.style.backgroundImage = `url(${b.coverImg})`;
+                else bc.style.backgroundColor = b.color;
+                bc.innerHTML = `<div style="opacity:0.5; font-size: 14px;">FIN</div>`;
+                wrap.appendChild(bc);
+            } else if (currentSpreadIdx > -1) {
+                wrap.classList.add('open'); ui.classList.add('visible'); ui.classList.remove('hidden');
+                loadCanvasContent('pg-left', b.pages[currentSpreadIdx].left);
+                loadCanvasContent('pg-right', b.pages[currentSpreadIdx].right);
+            } else {
+                wrap.classList.remove('open'); ui.classList.remove('visible');
+                let c = document.createElement('div'); c.className = 'cover-page'; c.id = 'cover-el';
+                if (b.coverImg) c.style.backgroundImage = `url(${b.coverImg})`;
+                else c.style.backgroundColor = b.color;
+                c.innerHTML = `<h1>${b.title}</h1>`;
+                c.onclick = () => { triggerCoverOpen(); };
+                wrap.appendChild(c);
+            }
+        }
+
+        function triggerCoverOpen() {
+            const cover = document.getElementById('cover-el');
+            if(!cover) return;
+            cover.style.transform = "rotateY(-180deg)";
+            setTimeout(() => { currentSpreadIdx = 0; finalizeLayout(); }, 400);
+        }
+
+        function triggerFlip(direction) {
+            const wrap = document.getElementById('book-wrap');
+            const rightPage = document.querySelector('#pg-right canvas');
+            const flipEl = document.createElement('div');
+            flipEl.className = 'flipper';
+            flipEl.innerHTML = `<div class="flipper-front"></div><div class="flipper-back"></div>`;
+            if (rightPage && direction > 0) flipEl.querySelector('.flipper-front').style.backgroundImage = `url(${rightPage.toDataURL()})`;
+            wrap.appendChild(flipEl);
+            requestAnimationFrame(() => {
+                flipEl.classList.add('flipping');
+                setTimeout(() => { currentSpreadIdx += direction; finalizeLayout(); }, 300);
+                setTimeout(() => { flipEl.remove(); }, 600);
+            });
+        }
+
+        function saveCurrentCanvases() {
+            if (activeBookIdx !== null && currentSpreadIdx > -1) {
+                const l = document.querySelector('#pg-left canvas'), r = document.querySelector('#pg-right canvas');
+                books[activeBookIdx].pages[currentSpreadIdx] = { left: l.toDataURL(), right: r.toDataURL() };
+                saveToDisk();
+            }
+        }
+
+        function loadCanvasContent(id, url) {
+            const container = document.getElementById(id); container.innerHTML = '';
+            const canvas = document.createElement('canvas'); container.appendChild(canvas);
+            setupCanvas(canvas);
+            if (url) { const ctx = canvas.getContext('2d'), img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0); img.src = url; }
+        }
+
+        function setupCanvas(canvas) {
+            const ctx = canvas.getContext('2d'); canvas.width = 400; canvas.height = 550;
+            ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            let drawing = false, lastX, lastY;
+
+            canvas.onpointerdown = (e) => {
+                if(brushMode === 'text') { placeText(e.offsetX, e.offsetY, canvas.parentElement); return; }
+                e.stopPropagation(); drawing = true; [lastX, lastY] = [e.offsetX, e.offsetY];
+                historyStack.push({canvas, data: canvas.toDataURL()});
+                redoStack = [];
+            };
+            canvas.onpointermove = (e) => {
+                if(!drawing) return;
+                ctx.beginPath(); ctx.moveTo(lastX, lastY); ctx.lineTo(e.offsetX, e.offsetY);
+                ctx.globalAlpha = (brushMode === 'marker') ? 0.4 : 1.0;
+                ctx.strokeStyle = (brushMode === 'eraser') ? '#fcfaf5' : inkColor;
+                ctx.lineWidth = brushSize;
+                ctx.stroke(); [lastX, lastY] = [e.offsetX, e.offsetY];
+            };
+            window.addEventListener('pointerup', () => { if(drawing) { drawing = false; saveCurrentCanvases(); } });
+        }
+
+        function placeText(x, y, parent) {
+            const txt = document.createElement('div');
+            txt.className = 'placed-text';
+            txt.contentEditable = true;
+            txt.style.left = x + 'px'; txt.style.top = y + 'px';
+            txt.style.color = inkColor;
+            parent.appendChild(txt);
+            txt.focus();
+            setupItemControls(txt);
+        }
+
+        function triggerImageUpload() { document.getElementById('pageImageInput').click(); }
+        function handlePageImage(input) {
+            const file = input.files[0];
+            if(!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = document.createElement('img');
+                img.src = e.target.result;
+                img.className = 'placed-image';
+                img.style.width = '150px';
+                img.style.left = '50px'; img.style.top = '50px';
+                document.getElementById('pg-right').appendChild(img);
+                setupItemControls(img);
+                saveCurrentCanvases();
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function setupItemControls(el) {
+            let dragging = false, offX, offY;
+            el.onmousedown = (e) => { dragging = true; offX = e.offsetX; offY = e.offsetY; e.stopPropagation(); };
+            window.onmousemove = (e) => {
+                if(!dragging) return;
+                const parent = el.parentElement.getBoundingClientRect();
+                el.style.left = (e.clientX - parent.left - offX) + 'px';
+                el.style.top = (e.clientY - parent.top - offY) + 'px';
+            };
+            window.onmouseup = () => { if(dragging) saveCurrentCanvases(); dragging = false; };
+            el.onwheel = (e) => {
+                if(el.tagName === 'IMG') {
+                    e.preventDefault();
+                    let w = parseInt(el.style.width);
+                    el.style.width = (e.deltaY > 0 ? w - 10 : w + 10) + 'px';
+                }
+            };
+            el.oncontextmenu = (e) => { e.preventDefault(); el.remove(); saveCurrentCanvases(); };
+        }
+
+        function exportMenu() {
+            const choice = confirm("Press OK to Save current pages as PNG\nPress CANCEL to Export the whole book as PDF");
+            if(choice) exportPNG(); else exportPDF();
+        }
+
+        async function exportPNG() {
+            const wrap = document.getElementById('book-wrap');
+            const canvas = await html2canvas(wrap);
+            const link = document.createElement('a');
+            link.download = 'sketch-page.png';
+            link.href = canvas.toDataURL();
+            link.click();
+        }
+
+        async function exportPDF() {
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF('l', 'px', [800, 550]);
+            const b = books[activeBookIdx];
+            for(let i = 0; i < b.pages.length; i++) {
+                currentSpreadIdx = i;
+                finalizeLayout();
+                await new Promise(r => setTimeout(r, 100));
+                const wrap = document.getElementById('book-wrap');
+                const canvas = await html2canvas(wrap);
+                const imgData = canvas.toDataURL('image/jpeg', 0.8);
+                if(i > 0) pdf.addPage();
+                pdf.addImage(imgData, 'JPEG', 0, 0, 800, 550);
+            }
+            pdf.save(`${b.title}.pdf`);
+        }
+
+        function undo() {
+            if (historyStack.length > 0) {
+                let last = historyStack.pop();
+                redoStack.push({canvas: last.canvas, data: last.canvas.toDataURL()});
+                const ctx = last.canvas.getContext('2d');
+                const img = new Image();
+                img.onload = () => { ctx.clearRect(0,0,400,550); ctx.drawImage(img, 0, 0); saveCurrentCanvases(); };
+                img.src = last.data;
+            }
+        }
+
+        function redo() {
+            if (redoStack.length > 0) {
+                let next = redoStack.pop();
+                historyStack.push({canvas: next.canvas, data: next.canvas.toDataURL()});
+                const ctx = next.canvas.getContext('2d');
+                const img = new Image();
+                img.onload = () => { ctx.clearRect(0,0,400,550); ctx.drawImage(img, 0, 0); saveCurrentCanvases(); };
+                img.src = next.data;
+            }
+        }
+
+        window.onkeydown = (e) => {
+            if(e.ctrlKey && e.key === 'z') undo();
+            if(e.ctrlKey && e.key === 'y') redo();
+        };
+
+        function clearPage() {
+            const l = document.querySelector('#pg-left canvas'), r = document.querySelector('#pg-right canvas');
+            if(l) l.getContext('2d').clearRect(0,0,400,550);
+            if(r) r.getContext('2d').clearRect(0,0,400,550);
+            document.querySelectorAll('.placed-image, .placed-text').forEach(i => i.remove());
+            saveCurrentCanvases();
+        }
+
+        window.addEventListener('pointerdown', (e) => { if(e.target.id === 'book-overlay' || e.target.classList.contains('page')) { startX = e.clientX; isDrag = true; } });
+        window.addEventListener('pointerup', (e) => {
+            if(!isDrag) return; isDrag = false;
+            let diff = e.clientX - startX;
+            if (Math.abs(diff) > 60) {
+                saveCurrentCanvases();
+                if (diff < 0) {
+                    if (currentSpreadIdx === -1) triggerCoverOpen();
+                    else if (currentSpreadIdx === books[activeBookIdx].pages.length - 1) { currentSpreadIdx = -2; finalizeLayout(); }
+                    else if (currentSpreadIdx < books[activeBookIdx].pages.length - 1) triggerFlip(1);
+                } else {
+                    if (currentSpreadIdx === -2) { currentSpreadIdx = books[activeBookIdx].pages.length - 1; finalizeLayout(); }
+                    else if (currentSpreadIdx === 0) { currentSpreadIdx = -1; finalizeLayout(); }
+                    else if (currentSpreadIdx > 0) { currentSpreadIdx--; finalizeLayout(); }
+                }
+            }
+        });
+
+        function addSpread() { saveCurrentCanvases(); books[activeBookIdx].pages.push({left: null, right: null}); triggerFlip(1); }
+        function closeBookWithAnim() {
+            saveCurrentCanvases();
+            currentSpreadIdx = -1;
+            finalizeLayout();
+            setTimeout(() => {
+                document.getElementById('book-overlay').style.display = 'none';
+                document.getElementById('library-view').style.display = 'flex';
+                document.body.style.backgroundColor = '#1e272e';
+                document.body.style.backgroundImage = 'none';
+                renderShelf();
+            }, 600);
+        }
+        function toggleToolbar() { document.getElementById('ui-controls').classList.toggle('hidden'); }
+        function setMode(m) { brushMode = m; document.querySelectorAll('.btn-ui').forEach(b => b.classList.remove('active')); document.getElementById('btn-' + m).classList.add('active'); }
+
+        window.onload = loadFromDisk;
+        document.getElementById('coverImageInput').onchange = (e) => {
+            const reader = new FileReader();
+            reader.onload = (event) => { tempCoverData = event.target.result; };
+            reader.readAsDataURL(e.target.files[0]);
+        };
+    </script>
+</body>
+</html>
